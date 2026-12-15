@@ -2,7 +2,7 @@ name: Availability monitor
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -18,7 +18,7 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Проверить сайт и БД
+      - name: Проверить фронтенд, API и БД
         id: probe
         continue-on-error: true
         env:
@@ -27,10 +27,18 @@ jobs:
           set -euo pipefail
           base="${LABFLOW_URL%/}"
           [[ "$base" == https://* ]] || { echo "LABFLOW_URL должен начинаться с https://" >&2; exit 1; }
+          probe() {
+            curl --fail --silent --show-error --location --proto '=https' --max-time "$1" -- "$2"
+          }
           for attempt in 1 2 3; do
-            if curl --fail --silent --show-error --location --max-time 90 "$base/ready" |
+            if ! probe 90 "$base/ready" |
               python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("status") != "ok")'; then
-              echo "Сайт и БД доступны"
+              echo "Попытка $attempt: проверка /ready не прошла" >&2
+            elif ! probe 20 "$base/" |
+              python3 -c 'import sys; sys.exit("<div id=\"root\">" not in sys.stdin.read())'; then
+              echo "Попытка $attempt: проверка главной страницы не прошла" >&2
+            else
+              echo "Фронтенд, API и БД доступны"
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then sleep 10; fi
@@ -59,7 +67,7 @@ jobs:
                 const baseUrl = process.env.LABFLOW_URL.replace(/\/$/, '');
                 await github.rest.issues.create({
                   owner, repo, title,
-                  body: `${marker}\nПроверка ${baseUrl}/ready не прошла. ` +
+                  body: `${marker}\nПроверка главной страницы или ${baseUrl}/ready не прошла. ` +
                     `Логи: ${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
                 });
               }

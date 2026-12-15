@@ -183,17 +183,79 @@ cd ../frontend && npm run gen:api
 В `render.yaml` путь `/ready` проверяет соединение с БД. Render начнёт новую выкладку
 после успешного завершения проверок CI для ветки `main`.
 
+### Автоматические бэкапы PostgreSQL
+
+[PostgreSQL backup](.github/workflows/backup.yml) запускается ежедневно в **03:23 МСК** (00:23 UTC)
+и по кнопке **Run workflow** на основной ветке. Он создаёт логическую копию базы `pg_dump`,
+проверяет чтение всего архива через `pg_restore` и шифрует его публичным ключом OpenPGP.
+GitHub хранит файлы `.dump.gpg` как артефакты **30 дней** в пределах политики репозитория.
+
+1. Создайте на доверенной машине ключ с паролем и экспортируйте публичную часть.
+
+   ```sh
+   gpg --quick-generate-key 'LabFlow backup' default default 0
+   gpg --armor --export 'LabFlow backup' > labflow-backup-public.asc
+   ```
+
+2. Откройте **GitHub → Settings → Secrets and variables → Actions → Secrets** и задайте
+   следующие секреты репозитория.
+
+   | Секрет | Значение |
+   | --- | --- |
+   | `LABFLOW_BACKUP_DATABASE_URL` | **External Database URL** текущей БД из меню **Connect** в Render. Подключение с runner должно быть разрешено в **Networking** базы. |
+   | `LABFLOW_BACKUP_PUBLIC_KEY` | Содержимое `labflow-backup-public.asc` целиком. Закрытый ключ и его пароль храните отдельно от GitHub. |
+   | `LABFLOW_BACKUP_HEARTBEAT_URL` | Необязательный секретный URL Better Stack Heartbeat для уведомлений о неудачных и пропущенных бэкапах. |
+
+3. После попадания workflow в основную ветку откройте **Actions → PostgreSQL backup**,
+   запустите его вручную и проверьте, что в **Artifacts** появился `labflow-pg<версия>-…`.
+   Скачайте и разверните первый архив в пустую тестовую БД по инструкции ниже.
+
+#### Восстановление
+
+Распакуйте ZIP из **Artifacts**. Используйте `pg_restore` той же основной версии, которая
+указана в имени файла. На машине с закрытым ключом расшифруйте архив и восстановите его в
+отдельную пустую БД. Подставьте имя скачанного файла и URL целевой БД.
+
+```bash
+(
+  set -e
+  umask 077
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  gpg --output "$work/labflow.dump" --decrypt labflow-pg16-ИМЯ_АРХИВА.dump.gpg
+  read -rsp 'URL пустой базы: ' RESTORE_DATABASE_URL
+  printf '\n'
+  pg_restore --dbname="$RESTORE_DATABASE_URL" --single-transaction --exit-on-error \
+    --no-owner --no-privileges "$work/labflow.dump"
+)
+```
+
+Проверьте данные в восстановленной базе. Если она заменяет основную, переключите на неё
+`DATABASE_URL` веб-сервиса и привязку БД в Blueprint, затем обновите `LABFLOW_BACKUP_DATABASE_URL`
+и проверьте `/ready`. Перед окончанием срока действия бесплатной БД скачайте последнюю
+подходящую зашифрованную копию для хранения вне GitHub.
+
 ### Мониторинг после выкладки
 
-- `/health` отвечает, когда работает процесс приложения; `/ready` дополнительно
-  проверяет БД и возвращает 503 при недоступности базы.
-- После появления публичного адреса задайте в GitHub Actions переменную репозитория
-  `LABFLOW_URL`, например `https://labflow-xxxx.onrender.com` (без `/ready`).
-- [.github/workflows/monitor.yml](.github/workflows/monitor.yml) раз в час проверяет
-  `/ready`. При сбое workflow создаёт одну открытую задачу в GitHub Issues и закрывает
-  её после восстановления. Запланированные проверки начнутся после попадания файла
-  в основную ветку; пока `LABFLOW_URL` не задан, проверка пропускается.
+- `/health` показывает, что процесс приложения отвечает. `/ready` проверяет также
+  соединение с PostgreSQL и возвращает `503`, если оно недоступно.
+- Задайте переменную репозитория `LABFLOW_URL` в **GitHub → Settings → Secrets and variables →
+  Actions → Variables**. Укажите базовый HTTPS-адрес, например `https://labflow-xxxx.onrender.com`.
+  [Availability monitor](.github/workflows/monitor.yml) проверяет главную страницу и `/ready`
+  каждые 15 минут. После трёх неудачных попыток он создаёт один открытый инцидент в GitHub Issues
+  и закрывает его, когда обе проверки проходят. Без `LABFLOW_URL` задача пропускается.
+- В [Better Stack](https://betterstack.com/uptime/) создайте два Keyword Monitor с интервалом
+  3 минуты. Для главной страницы используйте `id="root"`, для `/ready` — `"status":"ok"`.
+  В расширенных настройках задайте таймаут 90 секунд на холодный запуск Render и включите
+  уведомления для дежурного DevOps. Эти проверки идут независимо от GitHub Actions.
+  Частые запросы поддерживают веб-сервис активным и расходуют общий лимит бесплатных часов Render.
+  [Настройка монитора](https://betterstack.com/docs/uptime/keyword-monitor/).
+- Там же создайте Heartbeat для бэкапа с интервалом 24 часа и окном задержки 6 часов.
+  Сохраните его URL в `LABFLOW_BACKUP_HEARTBEAT_URL` и вручную запустите бэкап. После загрузки
+  архива workflow отправит сигнал успеха. При ошибке он отправит сигнал сбоя, а при пропуске
+  запуска Better Stack поднимет инцидент по истечении интервала и окна задержки.
+  [Настройка Heartbeat](https://betterstack.com/docs/uptime/cron-and-heartbeat-monitor/).
 
-В GitHub должны быть включены Actions и Issues. Запланированные запуски могут
-задерживаться; [GitHub также отключает их в публичном репозитории после 60 дней без
-активности](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
+Включите Actions и Issues в GitHub. Запланированные запуски могут задерживаться. В публичном
+репозитории GitHub отключает их через 60 дней без активности.
+[Условия запуска по расписанию](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
