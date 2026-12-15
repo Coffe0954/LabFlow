@@ -3,9 +3,10 @@
 import math
 from datetime import datetime
 
+from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.deps import not_found
 from app.db.base import utcnow
@@ -22,12 +23,17 @@ from app.services.queue_engine import QueueItem, RankedItem, rank_queue, remaini
 from app.ws.hub import hub
 
 
-async def get_queue(db: AsyncSession, queue_id: int) -> Queue:
-    queue = await db.scalar(
+async def get_queue(db: AsyncSession, queue_id: int, *, for_key_share: bool = False) -> Queue:
+    query = (
         select(Queue)
         .where(Queue.id == queue_id)
-        .options(selectinload(Queue.discipline), selectinload(Queue.teacher))
+        .options(
+            joinedload(Queue.discipline, innerjoin=True), joinedload(Queue.teacher, innerjoin=True)
+        )
     )
+    if for_key_share:
+        query = query.with_for_update(read=True, key_share=True, of=Queue)
+    queue = await db.scalar(query)
     if queue is None:
         raise not_found("Очередь не найдена")
     return queue
@@ -51,10 +57,10 @@ async def load_active_entries(db: AsyncSession, queue_id: int) -> list[QueueEntr
             QueueEntry.queue_id == queue_id,
             QueueEntry.status.in_([s.value for s in ACTIVE_STATUSES]),
         )
-        .options(selectinload(QueueEntry.labs), selectinload(QueueEntry.student))
+        .options(joinedload(QueueEntry.labs), joinedload(QueueEntry.student, innerjoin=True))
         .execution_options(populate_existing=True)
     )
-    return list(rows)
+    return list(rows.unique())
 
 
 async def waiting_counts(db: AsyncSession, queue_ids: list[int]) -> dict[int, int]:
@@ -166,6 +172,11 @@ async def publish(db: AsyncSession, queue_id: int) -> None:
     """Пересчитывает очередь и рассылает новое состояние подписчикам."""
     if hub.subscribers(queue_id) == 0:
         return
-    queue = await get_queue(db, queue_id)
+    try:
+        queue = await get_queue(db, queue_id)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        return
     state = await build_state(db, queue)
     await hub.broadcast(queue_id, {"type": "queue_state", "data": state.model_dump(mode="json")})
