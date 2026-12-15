@@ -1,0 +1,109 @@
+name: PostgreSQL backup
+
+on:
+  schedule:
+    - cron: "23 0 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: labflow-postgres-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Создать и зашифровать копию
+        id: dump
+        shell: bash
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.LABFLOW_BACKUP_DATABASE_URL }}
+          BACKUP_PUBLIC_KEY: ${{ secrets.LABFLOW_BACKUP_PUBLIC_KEY }}
+          PGCONNECT_TIMEOUT: "15"
+        run: |
+          set -euo pipefail
+          case "$BACKUP_DATABASE_URL" in
+            postgres://* | postgresql://*) ;;
+            *) echo '::error::Задайте LABFLOW_BACKUP_DATABASE_URL (External Database URL).' >&2; exit 1 ;;
+          esac
+          if [[ "$BACKUP_PUBLIC_KEY" != '-----BEGIN PGP PUBLIC KEY BLOCK-----'* ]]; then
+            echo '::error::Задайте LABFLOW_BACKUP_PUBLIC_KEY (публичный ключ OpenPGP в ASCII).' >&2
+            exit 1
+          fi
+
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/labflow-backup.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir "$work/gnupg"
+          printf '%s\n' "$BACKUP_PUBLIC_KEY" > "$work/public.asc"
+
+          separator='?'
+          if [[ "$BACKUP_DATABASE_URL" == *\?* ]]; then separator='&'; fi
+          export BACKUP_DATABASE_URL="${BACKUP_DATABASE_URL}${separator}sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt"
+
+          pg_client() {
+            local image="postgres:$1"
+            shift
+            docker run --rm --env BACKUP_DATABASE_URL --env PGCONNECT_TIMEOUT "$image" \
+              sh -c 'exec "$@" --dbname="$BACKUP_DATABASE_URL"' sh "$@"
+          }
+
+          # Экспортируем клиентом той же основной версии, чтобы восстановление
+          # работало и на той же версии PostgreSQL, что и исходная БД.
+          docker pull postgres:18
+          if ! version=$(pg_client 18 psql -X -w -At -c 'SHOW server_version_num' 2>"$work/pg-error") ||
+            [[ ! "$version" =~ ^[1-9][0-9]{5}$ ]]; then
+            echo '::error::Не удалось определить версию PostgreSQL. Проверьте внешний URL, TLS и сетевой доступ к БД.' >&2
+            exit 1
+          fi
+          major=$((version / 10000))
+          echo "PostgreSQL $major"
+          if [[ "$major" != 18 ]]; then docker pull "postgres:$major"; fi
+
+          if ! pg_client "$major" pg_dump --no-password --format=custom --lock-wait-timeout=30s \
+            > "$work/database.dump" 2>"$work/pg-error"; then
+            echo '::error::pg_dump завершился ошибкой. Проверьте права на чтение и состояние БД.' >&2
+            exit 1
+          fi
+          # Читаем весь архив, включая данные таблиц, без подключения к БД.
+          docker run --rm --network none -i "postgres:$major" pg_restore --file=/dev/null \
+            < "$work/database.dump"
+
+          name="labflow-pg${major}-$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gpg --no-options --homedir "$work/gnupg" --batch --recipient-file "$work/public.asc" \
+            --compress-algo none --output "$RUNNER_TEMP/$name.dump.gpg" --encrypt "$work/database.dump"
+          printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
+
+      - name: Сохранить зашифрованную копию
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.dump.outputs.name }}
+          path: ${{ runner.temp }}/${{ steps.dump.outputs.name }}.dump.gpg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Отправить результат в Better Stack
+        if: ${{ success() || failure() }}
+        shell: bash
+        env:
+          HEARTBEAT_URL: ${{ secrets.LABFLOW_BACKUP_HEARTBEAT_URL }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$HEARTBEAT_URL" ]]; then exit 0; fi
+          if [[ "$HEARTBEAT_URL" != https://* ]]; then
+            echo '::error::LABFLOW_BACKUP_HEARTBEAT_URL должен начинаться с https://.' >&2
+            exit 1
+          fi
+          url="${HEARTBEAT_URL%/}"
+          if [[ "$UPLOAD_OUTCOME" != success ]]; then url="$url/fail"; fi
+          if ! curl --fail --silent --retry 2 --retry-max-time 30 --max-time 10 --output /dev/null -- "$url"; then
+            echo '::error::Better Stack не принял отчёт о резервном копировании.' >&2
+            exit 1
+          fi
