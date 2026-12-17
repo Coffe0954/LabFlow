@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.core.security import hash_password, verify_password
 from app.db.base import utcnow
 from app.db.session import SessionLocal
-from app.demo_data import populate_demo_scenarios
+from app.demo_data import configure_demo_automation, populate_demo_scenarios
 from app.models import User, UserRole
 
 # Демо-аккаунты с простыми логинами — ТОЛЬКО для локальной разработки.
@@ -81,6 +81,7 @@ async def seed(session_factory: async_sessionmaker[AsyncSession] = SessionLocal)
                 "При первом запуске задайте SEED_TEACHER_PASSWORD и SEED_STUDENT_PASSWORD."
             )
         added = await populate_demo_scenarios(db, teacher, student, utcnow())
+        await configure_demo_automation(db, teacher)
         await db.commit()
     print("Добавлены три демо-очереди." if added else "Демо-очереди уже были загружены.")
 
