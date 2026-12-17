@@ -1988,10 +1988,14 @@ textarea {
 
 .board {
   min-height: 100vh;
-  padding: 2.5vw 3vw;
+  padding: clamp(12px, 2vw, 28px);
   background: #0b0f1a;
   color: #eef1f8;
-  font-size: clamp(16px, 1.6vw, 28px);
+  font-size: clamp(14px, 1.25vw, 21px);
+}
+.board-back {
+  color: #bac5ff;
+  margin-bottom: 0.6rem;
 }
 .board .live {
   background: transparent;
@@ -2003,10 +2007,11 @@ textarea {
   justify-content: space-between;
   align-items: flex-start;
   gap: 1rem;
-  margin-bottom: 2vw;
+  margin-bottom: 1rem;
 }
 .board-head h1 {
-  font-size: 2.2em;
+  font-size: clamp(1.25rem, 2.4vw, 2.25rem);
+  line-height: 1.2;
 }
 .board-head p {
   margin: 0.3em 0 0;
@@ -2016,22 +2021,23 @@ textarea {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 0.4em;
-  font-size: 2.4em;
+  gap: 0.3em;
+  font-size: clamp(1.25rem, 2.7vw, 2.5rem);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .board-clock .live {
-  font-size: 0.32em;
+  font-size: 0.65rem;
 }
 .board-grid {
   display: grid;
-  gap: 2vw;
-  grid-template-columns: 1fr;
+  align-items: start;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
 }
 @media (min-width: 900px) {
   .board-grid {
-    grid-template-columns: 1fr 1.6fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   }
 }
 .board h2 {
@@ -2045,28 +2051,66 @@ textarea {
 .board-list {
   background: #131a2b;
   border: 1px solid #253049;
-  border-radius: 24px;
-  padding: 1.4em;
+  border-radius: 16px;
+  padding: clamp(12px, 1.4vw, 22px);
+}
+.board-now {
+  position: relative;
+}
+.board-current-list {
+  --board-current-row-height: 2.25em;
+}
+.board-current-list .board-queue-viewport {
+  max-height: calc(4 * var(--board-current-row-height));
+}
+.board-current-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 .board-current {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 0.6em;
-  padding: 0.6em 0;
-  font-size: 1.4em;
+  height: var(--board-current-row-height);
+  padding-right: 0.15em;
+}
+.board-current b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
 }
 .board-current .badge {
-  font-size: 0.5em;
+  flex: none;
+  font-size: 0.75em;
+}
+.board-current-list .board-scroll-toggle {
+  position: absolute;
+  top: 0.45rem;
+  right: clamp(12px, 1.4vw, 22px);
+  margin: 0;
 }
 .board-join {
-  display: flex;
-  gap: 0.7em;
-  margin-top: 1.5em;
-  padding: 1em;
+  display: grid;
+  justify-items: center;
+  gap: 0.5em;
+  margin-top: 1em;
+  padding: 0.75em;
   border-radius: 16px;
   background: #1e2550;
   color: #c7ccff;
+  text-align: center;
+}
+.board-join .queue-qr-image {
+  display: block;
+  width: min(100%, clamp(168px, 20vw, 280px), clamp(150px, 31vh, 280px));
+  height: auto;
+  border-radius: 8px;
+  image-rendering: pixelated;
 }
 .board-join span {
   font-size: 0.8em;
@@ -2080,15 +2124,21 @@ textarea {
 .board-list li {
   display: flex;
   align-items: center;
-  gap: 0.8em;
-  padding: 0.55em 0.4em;
+  gap: 0.55em;
+  padding: 0.32em 0.4em;
   border-bottom: 1px solid #1f2840;
 }
 .board-next {
   background: #1e2550;
-  border-radius: 14px;
+  border-radius: 10px;
+}
+.board-next-label {
+  color: #c7ccff;
+  font-size: 0.73em;
+  font-weight: 700;
 }
 .board-pos {
+  flex: none;
   display: grid;
   place-items: center;
   width: 2em;
@@ -2103,6 +2153,7 @@ textarea {
   display: flex;
   flex-direction: column;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .board-name small {
   font-weight: 400;
@@ -2112,10 +2163,46 @@ textarea {
 .board-wait {
   color: #c3c9d6;
   font-variant-numeric: tabular-nums;
+  font-size: 0.85em;
+  white-space: nowrap;
 }
-.board-empty,
-.board-more {
+.board-empty {
   color: #9aa3b8;
+}
+.board-queue-viewport {
+  max-height: clamp(7rem, 22vh, 12rem);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.board-queue-scrolling {
+  overflow: hidden;
+}
+.board-queue-scrolling .board-queue-track {
+  animation-name: board-scroll-queue;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+.board-scroll-toggle {
+  margin-top: 0.5rem;
+  background: #1e2550;
+  color: #c7ccff;
+}
+@keyframes board-scroll-queue {
+  to {
+    transform: translateY(-50%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-queue-scrolling {
+    overflow-y: auto;
+  }
+  .board-queue-scrolling .board-queue-track {
+    animation-name: none;
+  }
+  .board-queue-repeat,
+  .board-scroll-toggle {
+    display: none;
+  }
 }
 
 /* Строка «заголовок + действия» (конструктор лаб и др.) */

@@ -134,12 +134,7 @@ export function TeacherQueuePage() {
         <button className="btn btn-ghost" onClick={copyLink} title={joinUrl}>
           <Icon name="copy" size={18} /> Ссылка для записи
         </button>
-        <Link
-          className="btn btn-ghost"
-          to={`/board/${q.id}`}
-          target="_blank"
-          title="Открыть на проекторе"
-        >
+        <Link className="btn btn-ghost" to={`/board/${q.id}`} title="Открыть табло очереди">
           <Icon name="tv" size={18} /> Проектор
         </Link>
         <Link className="btn btn-ghost" to={`/teacher/queues/${queueId}/stats`}>
