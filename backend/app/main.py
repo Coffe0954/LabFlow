@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api import ads, auth, entries, labs, queues, stats, tests
 from app.core.config import settings
 from app.db.session import SessionLocal
+from app.demo_data import DEMO_SCENARIOS
+from app.models import DemoSeed
 from app.services import queue_service as qs
 from app.ws import routes as ws_routes
 from app.ws.hub import hub
@@ -110,12 +112,16 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/ready", tags=["service"])
-    async def ready() -> dict[str, str]:
+    async def ready(response: Response) -> dict[str, str]:
         """Готовность принимать запросы: приложение отвечает, БД доступна."""
 
         async def check_database() -> None:
             async with app.state.session_factory() as db:
-                await db.execute(text("SELECT 1"))
+                if settings.seed_demo:
+                    if await db.get(DemoSeed, DEMO_SCENARIOS) is None:
+                        raise RuntimeError("Демоданные ещё не загружены")
+                else:
+                    await db.execute(text("SELECT 1"))
 
         try:
             await asyncio.wait_for(check_database(), timeout=3)
@@ -124,6 +130,8 @@ def create_app(
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE, "База данных недоступна"
             ) from exc
+        if settings.seed_demo:
+            response.headers["X-LabFlow-Demo-Seed"] = "ready"
         return {"status": "ok"}
 
     if static_dir is not None:

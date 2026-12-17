@@ -1,6 +1,7 @@
 """Все модели импортируются здесь, чтобы Alembic видел полную схему."""
 
 from app.models.ad import AdBanner
+from app.models.demo_seed import DemoSeed
 from app.models.discipline import Discipline, Lab
 from app.models.queue import (
     ACTIVE_STATUSES,
@@ -22,6 +23,7 @@ __all__ = [
     "AdBanner",
     "Answer",
     "Attempt",
+    "DemoSeed",
     "Discipline",
     "EntryStatus",
     "Lab",

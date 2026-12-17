@@ -26,10 +26,10 @@ services:
         generateValue: true
       - key: ENVIRONMENT
         value: production
-      # Создать демо-курс, очередь на сегодня и аккаунты admin / teacher / student.
+      # Один раз создать демо-очереди для проектора, теста и просмотра результатов.
       - key: SEED_DEMO
         value: "true"
-      # Пароли демо-аккаунтов Render спросит при создании. Пустой — аккаунт не создаётся.
+      # Для первой загрузки демо нужны пароли teacher и student. Admin необязателен.
       - key: SEED_ADMIN_PASSWORD
         sync: false
       - key: SEED_TEACHER_PASSWORD
