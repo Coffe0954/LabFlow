@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { useState, type FormEvent, type InputHTMLAttributes } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { api } from '../api/client'
 import type { TokenOut } from '../api/types'
 import { Icon } from '../components/Icon'
@@ -52,15 +52,12 @@ function AuthShell({ children }: { children: React.ReactNode }) {
 
 export function LoginPage() {
   const { signIn } = useAuth()
-  const navigate = useNavigate()
+  const { state } = useLocation()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const login = useMutation({
     mutationFn: () => api<TokenOut>('/auth/login', 'POST', { email: email.trim(), password }),
-    onSuccess: (data) => {
-      signIn(data)
-      navigate('/')
-    },
+    onSuccess: signIn,
   })
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -97,7 +94,10 @@ export function LoginPage() {
           {login.isPending ? 'Входим…' : 'Войти'}
         </button>
         <p className="muted center">
-          Нет аккаунта? <Link to="/register">Зарегистрироваться</Link>
+          Нет аккаунта?{' '}
+          <Link to="/register" state={state}>
+            Зарегистрироваться
+          </Link>
         </p>
         {import.meta.env.DEV && (
           <p className="hint small">
@@ -112,7 +112,7 @@ export function LoginPage() {
 
 export function RegisterPage() {
   const { signIn } = useAuth()
-  const navigate = useNavigate()
+  const { state } = useLocation()
   const [form, setForm] = useState({ email: '', password: '', full_name: '', group: '' })
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) =>
     setForm({ ...form, [key]: e.target.value })
@@ -123,10 +123,7 @@ export function RegisterPage() {
         email: form.email.trim(),
         group: form.group.trim() || null,
       }),
-    onSuccess: (data) => {
-      signIn(data)
-      navigate('/')
-    },
+    onSuccess: signIn,
   })
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -178,7 +175,10 @@ export function RegisterPage() {
           {register.isPending ? 'Создаём аккаунт…' : 'Зарегистрироваться'}
         </button>
         <p className="muted center">
-          Уже есть аккаунт? <Link to="/login">Войти</Link>
+          Уже есть аккаунт?{' '}
+          <Link to="/login" state={state}>
+            Войти
+          </Link>
         </p>
       </form>
     </AuthShell>

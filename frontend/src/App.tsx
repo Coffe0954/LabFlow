@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Link, Navigate, Route, Routes } from 'react-router-dom'
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import type { Role } from './api/types'
 import { Icon } from './components/Icon'
 import { Layout } from './components/Layout'
@@ -27,8 +27,9 @@ const HOME: Record<Role, string> = {
 /** Пускает только пользователей с нужной ролью (сервер всё равно проверяет права сам). */
 function Guard({ role, children }: { role?: Role; children: ReactNode }) {
   const { user, loading } = useAuth()
+  const { pathname } = useLocation()
   if (loading) return <Spinner />
-  if (!user) return <Navigate to="/login" replace />
+  if (!user) return <Navigate to="/login" state={{ from: pathname }} replace />
   if (role && user.role !== role) return <Navigate to={HOME[user.role]} replace />
   return children
 }
@@ -53,7 +54,15 @@ function NotFound() {
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const { user } = useAuth()
-  return user ? <Navigate to={HOME[user.role]} replace /> : children
+  const { state } = useLocation()
+  if (!user) return children
+
+  const from = state?.from
+  const destination =
+    user.role === 'student' && typeof from === 'string' && /^\/queues\/\d+\/join\/?$/.test(from)
+      ? from
+      : HOME[user.role]
+  return <Navigate to={destination} replace />
 }
 
 export function App() {
