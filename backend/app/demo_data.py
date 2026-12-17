@@ -2,7 +2,6 @@
 
 from datetime import datetime, time, timedelta
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -23,7 +22,6 @@ from app.models import (
 from app.services.grading import grade
 
 DEMO_SCENARIOS = "projector-and-lab-tests-v1"
-DEMO_AUTOMATION = "demo-queue-automation-v1"
 PROJECTOR_DISCIPLINE = "Демо · Объектно-ориентированное программирование"
 PRACTICE_DISCIPLINE = "Демо · Базы данных"
 
@@ -59,94 +57,6 @@ STUDENT_NAMES = (
     "Денис Васильев",
     "Арина Волкова",
 )
-RESERVE_NAMES = (
-    "Степан Захаров",
-    "Лидия Иванова",
-    "Ярослав Козлов",
-    "Нина Кузнецова",
-    "Антон Лазарев",
-    "Вера Миронова",
-    "Матвей Нестеров",
-    "Юлия Осипова",
-    "Тимур Петров",
-    "Лариса Рябова",
-    "Вадим Соколов",
-    "Алёна Филиппова",
-)
-
-
-def _fixture_student(index: int, name: str) -> User:
-    # Логин без email нельзя занять через публичную форму, а вход отключён.
-    return User(
-        email=f"demo-fixture-{index:02}",
-        full_name=name,
-        group="Демо",
-        role=UserRole.student,
-        password_hash="!",
-        demo_fixture=True,
-    )
-
-
-async def configure_demo_automation(db: AsyncSession, teacher: User) -> None:
-    """Помечает записи из первого набора, не меняя их состояние и результаты."""
-    if await db.get(DemoSeed, DEMO_AUTOMATION) is not None:
-        return
-    logins = [f"demo-fixture-{index:02}" for index in range(1, len(STUDENT_NAMES) + 1)]
-    students = list(
-        await db.scalars(
-            select(User).where(
-                User.email.in_(logins), User.role == UserRole.student, User.password_hash == "!"
-            )
-        )
-    )
-    for student in students:
-        student.demo_fixture = True
-    ids = [student.id for student in students]
-    for title, start, capacity in (
-        (PROJECTOR_DISCIPLINE, time(9), 30),
-        (PRACTICE_DISCIPLINE, time(10, 45), 3),
-    ):
-        candidates = list(
-            await db.scalars(
-                select(Queue)
-                .join(Queue.discipline)
-                .join(QueueEntry, QueueEntry.queue_id == Queue.id)
-                .where(
-                    Queue.teacher_id == teacher.id,
-                    Discipline.title == title,
-                    Queue.starts_at == start,
-                    Queue.ends_at == time(18),
-                    QueueEntry.student_id.in_(ids),
-                )
-                .distinct()
-            )
-        )
-        if len(candidates) != 1:
-            print(f"Не удалось однозначно определить демо-очередь «{title}»")
-            continue
-        queue = candidates[0]
-        if queue.demo_capacity is None and title == PROJECTOR_DISCIPLINE:
-            entries = await db.scalars(
-                select(QueueEntry).where(
-                    QueueEntry.queue_id == queue.id,
-                    QueueEntry.student_id.in_(
-                        [student.id for student in students if student.email in logins[:6]]
-                    ),
-                    QueueEntry.status == EntryStatus.called,
-                    ~select(Attempt.id).where(Attempt.entry_id == QueueEntry.id).exists(),
-                )
-            )
-            for entry in entries:
-                # У исходных вызовов разница меток ровно 39 минут.
-                if entry.called_at and entry.called_at - entry.created_at == timedelta(minutes=39):
-                    entry.demo_replay = True
-        queue.demo_capacity = capacity
-
-    reserve_start = len(STUDENT_NAMES) + 1
-    db.add_all(
-        [_fixture_student(i, name) for i, name in enumerate(RESERVE_NAMES, start=reserve_start)]
-    )
-    db.add(DemoSeed(name=DEMO_AUTOMATION))
 
 
 def _oop_test(lab: Lab) -> LabTest:
@@ -229,12 +139,7 @@ async def populate_demo_scenarios(
     oop = Discipline(title=PROJECTOR_DISCIPLINE, labs=oop_labs)
     databases = Discipline(title=PRACTICE_DISCIPLINE, labs=[sql_lab])
     projector = Queue(
-        discipline=oop,
-        teacher=teacher,
-        date=now.date(),
-        starts_at=time(9),
-        ends_at=time(18),
-        demo_capacity=30,
+        discipline=oop, teacher=teacher, date=now.date(), starts_at=time(9), ends_at=time(18)
     )
     practice = Queue(
         discipline=databases,
@@ -242,7 +147,6 @@ async def populate_demo_scenarios(
         date=now.date(),
         starts_at=time(10, 45),
         ends_at=time(18),
-        demo_capacity=3,
     )
     past_day = now - timedelta(days=7)
     archive = Queue(
@@ -253,7 +157,18 @@ async def populate_demo_scenarios(
         ends_at=time(10, 30),
         status=QueueStatus.closed,
     )
-    classmates = [_fixture_student(i, name) for i, name in enumerate(STUDENT_NAMES, start=1)]
+    # Логины без email нельзя занять через публичную форму регистрации.
+    # Фиктивные студенты участвуют в очередях, но вход для них отключён.
+    classmates = [
+        User(
+            email=f"demo-fixture-{index:02}",
+            full_name=name,
+            group="Демо",
+            role=UserRole.student,
+            password_hash="!",
+        )
+        for index, name in enumerate(STUDENT_NAMES, start=1)
+    ]
     oop_test = _oop_test(oop_labs[1])
     db.add_all([projector, practice, archive, oop_test, _sql_test(sql_lab), *classmates])
     await db.flush()
@@ -271,7 +186,6 @@ async def populate_demo_scenarios(
                 status=EntryStatus.called if started else EntryStatus.waiting,
                 created_at=now - timedelta(minutes=45 - index),
                 called_at=now - timedelta(minutes=6 - index) if started else None,
-                demo_replay=started,
             )
         )
 

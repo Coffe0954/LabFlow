@@ -23,14 +23,12 @@ from app.models import (
     EntryStatus,
     Lab,
     LabTest,
-    Queue,
     QueueEntry,
     QueueStatus,
     UserRole,
 )
 from app.schemas.queue import EntryCreate, EntryPublic, MyActiveEntry, PositionIn, StatusIn
 from app.schemas.testing import AttemptOut, EntryDetail, StartTestIn, TestShort
-from app.services import demo_queues
 from app.services import queue_service as qs
 from app.services import testing_service as ts
 
@@ -65,15 +63,8 @@ async def _finish_open_attempts(db: DbSession, entry_id: int) -> None:
         await ts.finish_attempt(db, await ts.get_attempt(db, attempt_id))
 
 
-async def _entry_for_update(db: DbSession, entry_id: int) -> tuple[QueueEntry, Queue]:
-    entry = await qs.get_entry(db, entry_id)
-    queue = await qs.get_queue(db, entry.queue_id, lock_demo=True)
-    if queue.demo_capacity is not None:
-        entry = await qs.get_entry(db, entry_id, reload=True)
-    return entry, queue
-
-
-async def _apply_status(db: DbSession, queue: Queue, entry: QueueEntry, new_status: str) -> None:
+async def _apply_status(db: DbSession, entry: QueueEntry, new_status: str) -> None:
+    queue = await qs.get_queue(db, entry.queue_id)
     now = utcnow()
     if entry.status == EntryStatus.waiting and new_status != EntryStatus.waiting:
         await qs.shift_pins_before_removal(db, queue, entry.id)
@@ -88,9 +79,6 @@ async def _apply_status(db: DbSession, queue: Queue, entry: QueueEntry, new_stat
     if new_status in FINAL_STATUSES:
         entry.finished_at = now
     entry.status = new_status
-    entry.demo_replay = False
-    if new_status in FINAL_STATUSES and entry.student.demo_fixture:
-        await demo_queues.replenish(db, queue, now)
 
 
 @router.post(
@@ -159,17 +147,17 @@ async def my_active_entries(student: StudentUser, db: DbSession) -> list[MyActiv
 @router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def leave_queue(entry_id: int, user: CurrentUser, db: DbSession) -> Response:
     """Выйти из очереди (студент — свою запись, преподаватель — в своей очереди)."""
-    entry, queue = await _entry_for_update(db, entry_id)
+    entry = await qs.get_entry(db, entry_id)
     if user.role == UserRole.student:
         if entry.student_id != user.id:
             raise forbidden("Это не ваша запись")
     elif user.role == UserRole.teacher:
-        ensure_owner(queue, user)
+        ensure_owner(await qs.get_queue(db, entry.queue_id), user)
     else:
         raise forbidden()
     if entry.status not in ACTIVE_STATUSES:
         raise conflict("Запись уже не активна")
-    await _apply_status(db, queue, entry, EntryStatus.left)
+    await _apply_status(db, entry, EntryStatus.left)
     await db.commit()
     await qs.publish(db, entry.queue_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -239,11 +227,11 @@ async def change_status(
     entry_id: int, data: StatusIn, teacher: TeacherUser, db: DbSession
 ) -> EntryPublic:
     """Сменить статус записи и зафиксировать результат (passed / failed)."""
-    entry, queue = await _entry_for_update(db, entry_id)
-    ensure_owner(queue, teacher)
+    entry = await qs.get_entry(db, entry_id)
+    ensure_owner(await qs.get_queue(db, entry.queue_id), teacher)
     if data.status not in ALLOWED_TRANSITIONS.get(entry.status, set()):
         raise conflict(f"Нельзя перевести запись из «{entry.status}» в «{data.status}»")
-    await _apply_status(db, queue, entry, data.status)
+    await _apply_status(db, entry, data.status)
     await db.commit()
     await qs.publish(db, entry.queue_id)
     return qs.entry_public(entry)
@@ -258,8 +246,8 @@ async def start_test(
     entry_id: int, data: StartTestIn, teacher: TeacherUser, db: DbSession
 ) -> AttemptOut:
     """Запустить тест для вызванного студента."""
-    entry, queue = await _entry_for_update(db, entry_id)
-    ensure_owner(queue, teacher)
+    entry = await qs.get_entry(db, entry_id)
+    ensure_owner(await qs.get_queue(db, entry.queue_id), teacher)
     if entry.status not in (EntryStatus.called, EntryStatus.reviewing):
         raise conflict("Тест можно запустить только вызванному студенту")
 
@@ -281,7 +269,6 @@ async def start_test(
     attempt = Attempt(entry_id=entry.id, test_id=test.id, started_at=utcnow())
     db.add(attempt)
     entry.status = EntryStatus.testing
-    entry.demo_replay = False
     await db.commit()
     await qs.publish(db, entry.queue_id)
     return ts.attempt_out(await ts.get_attempt(db, attempt.id))

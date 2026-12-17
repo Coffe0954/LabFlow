@@ -11,14 +11,14 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
-from sqlalchemy import func, select, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api import ads, auth, entries, labs, queues, stats, tests
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.demo_data import DEMO_SCENARIOS
-from app.models import DemoSeed, Queue
+from app.models import DemoSeed
 from app.services import queue_service as qs
 from app.ws import routes as ws_routes
 from app.ws.hub import hub
@@ -115,25 +115,16 @@ def create_app(
     async def ready(response: Response) -> dict[str, str]:
         """Готовность принимать запросы: приложение отвечает, БД доступна."""
 
-        async def check_database() -> int:
+        async def check_database() -> None:
             async with app.state.session_factory() as db:
                 if settings.seed_demo:
                     if await db.get(DemoSeed, DEMO_SCENARIOS) is None:
                         raise RuntimeError("Демоданные ещё не загружены")
-                    return (
-                        await db.scalar(
-                            select(func.count())
-                            .select_from(Queue)
-                            .where(Queue.demo_capacity.is_not(None))
-                        )
-                        or 0
-                    )
                 else:
                     await db.execute(text("SELECT 1"))
-                    return 0
 
         try:
-            demo_queue_count = await asyncio.wait_for(check_database(), timeout=3)
+            await asyncio.wait_for(check_database(), timeout=3)
         except Exception as exc:
             logger.warning("База данных недоступна при проверке готовности: %s", exc)
             raise HTTPException(
@@ -141,7 +132,6 @@ def create_app(
             ) from exc
         if settings.seed_demo:
             response.headers["X-LabFlow-Demo-Seed"] = "ready"
-            response.headers["X-LabFlow-Demo-Automation"] = str(demo_queue_count)
         return {"status": "ok"}
 
     if static_dir is not None:

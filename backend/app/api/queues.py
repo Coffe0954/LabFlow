@@ -6,7 +6,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import CurrentUser, DbSession, TeacherUser, conflict, forbidden, not_found
 from app.db.base import utcnow
-from app.models import Discipline, EntryStatus, Queue, QueueStatus, User, UserRole
+from app.models import Discipline, EntryStatus, Queue, User
 from app.schemas.queue import (
     EntryPublic,
     QueueCreate,
@@ -15,7 +15,6 @@ from app.schemas.queue import (
     QueueStatusName,
     QueueUpdate,
 )
-from app.services import demo_queues
 from app.services import queue_service as qs
 
 router = APIRouter(tags=["queues"])
@@ -49,23 +48,9 @@ async def list_queues(
 
 
 @router.get("/queues/{queue_id}", response_model=QueueState)
-async def get_queue_state(queue_id: int, user: CurrentUser, db: DbSession) -> QueueState:
+async def get_queue_state(queue_id: int, _: CurrentUser, db: DbSession) -> QueueState:
     """Очередь с порядком и примерным временем ожидания."""
-    queue = await qs.get_queue(db, queue_id)
-    if (
-        user.role == UserRole.teacher
-        and user.id == queue.teacher_id
-        and queue.demo_capacity is not None
-        and queue.status == QueueStatus.open
-    ):
-        queue = await qs.get_queue(db, queue_id, lock_demo=True)
-        now = utcnow()
-        refreshed = await demo_queues.refresh_timers(db, queue, now)
-        replenished = await demo_queues.replenish(db, queue, now)
-        if refreshed or replenished:
-            await db.commit()
-            await qs.publish(db, queue_id)
-    return await qs.build_state(db, queue)
+    return await qs.build_state(db, await qs.get_queue(db, queue_id))
 
 
 @router.post("/queues", response_model=QueueOut, status_code=status.HTTP_201_CREATED)
@@ -83,13 +68,10 @@ async def update_queue(
     queue_id: int, data: QueueUpdate, teacher: TeacherUser, db: DbSession
 ) -> QueueOut:
     """Закрыть/открыть очередь или изменить коэффициент aging k."""
-    queue = await qs.get_queue(db, queue_id, lock_demo=True)
+    queue = await qs.get_queue(db, queue_id)
     ensure_owner(queue, teacher)
-    was_closed = queue.status == QueueStatus.closed
     for field, value in data.model_dump(exclude_unset=True, exclude_none=True).items():
         setattr(queue, field, value)
-    if was_closed and queue.status == QueueStatus.open:
-        await demo_queues.replenish(db, queue, utcnow())
     await db.commit()
     await qs.publish(db, queue_id)
     counts = await qs.waiting_counts(db, [queue_id])
@@ -99,7 +81,7 @@ async def update_queue(
 @router.post("/queues/{queue_id}/call-next", response_model=EntryPublic)
 async def call_next(queue_id: int, teacher: TeacherUser, db: DbSession) -> EntryPublic:
     """Вызвать первого по алгоритму. Закрепление вызванного снимается."""
-    queue = await qs.get_queue(db, queue_id, lock_demo=True)
+    queue = await qs.get_queue(db, queue_id)
     ensure_owner(queue, teacher)
     ranked = qs.rank_entries(queue, await qs.load_active_entries(db, queue_id), utcnow())
     if not ranked:

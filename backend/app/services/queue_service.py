@@ -23,9 +23,7 @@ from app.services.queue_engine import QueueItem, RankedItem, rank_queue, remaini
 from app.ws.hub import hub
 
 
-async def get_queue(
-    db: AsyncSession, queue_id: int, *, for_key_share: bool = False, lock_demo: bool = False
-) -> Queue:
+async def get_queue(db: AsyncSession, queue_id: int, *, for_key_share: bool = False) -> Queue:
     query = (
         select(Queue)
         .where(Queue.id == queue_id)
@@ -36,27 +34,17 @@ async def get_queue(
     if for_key_share:
         query = query.with_for_update(read=True, key_share=True, of=Queue)
     queue = await db.scalar(query)
-    if lock_demo and queue is not None and queue.demo_capacity is not None:
-        # FOR NO KEY UPDATE сериализует изменения демо-очереди и совместим с FK.
-        queue = await db.scalar(
-            query.with_for_update(key_share=True, of=Queue).execution_options(
-                populate_existing=True
-            )
-        )
     if queue is None:
         raise not_found("Очередь не найдена")
     return queue
 
 
-async def get_entry(db: AsyncSession, entry_id: int, *, reload: bool = False) -> QueueEntry:
-    query = (
+async def get_entry(db: AsyncSession, entry_id: int) -> QueueEntry:
+    entry = await db.scalar(
         select(QueueEntry)
         .where(QueueEntry.id == entry_id)
         .options(selectinload(QueueEntry.labs), selectinload(QueueEntry.student))
     )
-    if reload:
-        query = query.execution_options(populate_existing=True)
-    entry = await db.scalar(query)
     if entry is None:
         raise not_found("Запись не найдена")
     return entry
