@@ -51,7 +51,7 @@ class Queue(Base):
     aging_k: Mapped[float] = mapped_column(default=DEFAULT_AGING_K)
 
     discipline: Mapped[Discipline] = relationship()
-    teacher: Mapped[User] = relationship()
+    teacher: Mapped[User] = relationship(passive_deletes=True)
 
 
 entry_labs = Table(
@@ -74,7 +74,7 @@ class QueueEntry(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     pinned_position: Mapped[int | None]
 
-    student: Mapped[User] = relationship()
+    student: Mapped[User] = relationship(passive_deletes=True)
     labs: Mapped[list[Lab]] = relationship(secondary=entry_labs, order_by=Lab.number)
 
     @property

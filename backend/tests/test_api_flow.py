@@ -1,12 +1,14 @@
 """Сценарии API, включая end-to-end сценарий из CLAUDE.md (раздел 10)."""
 
+import asyncio
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 
 from app.models import UserRole
 from app.ws.hub import hub
-from tests.conftest import Api
+from tests.conftest import TEST_DB_URL, Api
 
 
 class FakeSocket:
@@ -149,6 +151,77 @@ async def test_join_rules(api: Api) -> None:
     assert r.json()["detail"] == "Очередь закрыта"
 
 
+async def test_admin_can_delete_student(api: Api) -> None:
+    admin = await api.user(UserRole.admin)
+    teacher = await api.user(UserRole.teacher)
+    student = await api.user(UserRole.student)
+    remaining = await api.user(UserRole.student)
+    admin_id = (await api.ok("GET", "/auth/me", admin))["id"]
+    student_id = (await api.ok("GET", "/auth/me", student))["id"]
+    user_url = f"/users/{student_id}"
+
+    assert (await api.client.delete(user_url)).status_code == 401
+    assert (await api.client.delete(user_url, headers=student)).status_code == 403
+    assert (await api.client.delete(user_url, headers=teacher)).status_code == 403
+    assert (await api.client.delete(f"/users/{admin_id}", headers=admin)).status_code == 409
+
+    course = await setup_course(api, teacher)
+    queue_url = f"/queues/{course['queue']['id']}"
+    labs = {"lab_ids": [course["short"]["id"]]}
+    earlier = await api.ok("POST", f"{queue_url}/entries", student, json=labs)
+    await api.ok("POST", f"{queue_url}/call-next", teacher)
+    await api.ok("PATCH", f"/entries/{earlier['id']}/status", teacher, json={"status": "passed"})
+    waiting = await api.ok("POST", f"{queue_url}/entries", student, json=labs)
+    pinned = await api.ok("POST", f"{queue_url}/entries", remaining, json=labs)
+    await api.ok("PATCH", f"/entries/{pinned['id']}/position", teacher, json={"position": 2})
+
+    deleted = await api.client.delete(user_url, headers=admin)
+    assert deleted.status_code == 204 and deleted.content == b""
+    assert (await api.client.delete(user_url, headers=admin)).status_code == 404
+    assert (await api.client.get("/auth/me", headers=student)).status_code == 401
+    users = await api.ok("GET", "/users", admin)
+    assert student_id not in {user["id"] for user in users}
+    for entry in (earlier, waiting):
+        assert (await api.client.get(f"/entries/{entry['id']}", headers=teacher)).status_code == 404
+    state = await api.ok("GET", queue_url, teacher)
+    assert state["finished_count"] == 0
+    assert [entry["id"] for entry in state["waiting"]] == [pinned["id"]]
+    assert state["waiting"][0]["pinned_position"] == 1
+
+
+@pytest.mark.skipif(TEST_DB_URL.startswith("sqlite"), reason="Требуются блокировки PostgreSQL")
+async def test_concurrent_deletions_update_live_queue(api: Api) -> None:
+    admins = [await api.user(UserRole.admin), await api.user(UserRole.admin)]
+    teacher = await api.user(UserRole.teacher)
+    course = await setup_course(api, teacher)
+    queue_id = course["queue"]["id"]
+    student_ids = []
+    for _ in range(6):
+        student = await api.user(UserRole.student)
+        student_ids.append((await api.ok("GET", "/auth/me", student))["id"])
+        await api.ok(
+            "POST",
+            f"/queues/{queue_id}/entries",
+            student,
+            json={"lab_ids": [course["short"]["id"]]},
+        )
+
+    socket = FakeSocket()
+    teacher_id = (await api.ok("GET", "/auth/me", teacher))["id"]
+    hub.add(queue_id, socket, teacher_id)  # type: ignore[arg-type]
+    try:
+        responses = await asyncio.gather(
+            *(
+                api.client.delete(f"/users/{user_id}", headers=admins[index % len(admins)])
+                for index, user_id in enumerate(student_ids)
+            )
+        )
+    finally:
+        hub.remove(queue_id, socket)  # type: ignore[arg-type]
+    assert [response.status_code for response in responses] == [204] * len(student_ids)
+    assert socket.messages[-1]["data"]["waiting"] == []
+
+
 async def test_full_scenario(api: Api) -> None:
     """Регистрация → запись → ожидание → вызов → тест → результат → пересчёт у всех."""
     teacher = await api.user(UserRole.teacher, "Петров П.П.")
@@ -193,7 +266,8 @@ async def test_full_scenario(api: Api) -> None:
 
     # Подписчик WebSocket — проверяем, что пересчёт приходит всем.
     socket = FakeSocket()
-    hub.add(qid, socket)  # type: ignore[arg-type]
+    teacher_id = (await api.ok("GET", "/auth/me", teacher))["id"]
+    hub.add(qid, socket, teacher_id)  # type: ignore[arg-type]
     try:
         queues = await api.ok("GET", "/queues", anna)
         assert [q["id"] for q in queues] == [qid]

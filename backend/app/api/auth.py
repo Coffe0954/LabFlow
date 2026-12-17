@@ -1,10 +1,12 @@
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from sqlalchemy import func, select
 
-from app.api.deps import AdminUser, CurrentUser, DbSession, conflict, not_found
+from app.api.deps import AdminUser, CurrentUser, DbSession, conflict, forbidden, not_found
 from app.core.security import create_access_token, hash_password, verify_password
-from app.models import User, UserRole
+from app.models import EntryStatus, Queue, QueueEntry, User, UserRole
 from app.schemas.user import LoginIn, RegisterIn, TokenOut, UserAdminUpdate, UserOut
+from app.services import queue_service as qs
+from app.ws.hub import hub
 
 router = APIRouter(tags=["auth"])
 
@@ -66,3 +68,71 @@ async def update_user(user_id: int, data: UserAdminUpdate, admin: AdminUser, db:
         setattr(user, field, value)
     await db.commit()
     return user
+
+
+@router.delete(
+    "/users/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["admin"],
+    responses={
+        401: {"description": "Требуется вход"},
+        403: {"description": "Недостаточно прав"},
+        404: {"description": "Пользователь не найден"},
+        409: {"description": "Нельзя удалить собственную учётную запись"},
+    },
+)
+async def delete_user(user_id: int, admin: AdminUser, db: DbSession) -> Response:
+    """Удалить пользователя вместе с его записями, результатами и созданными очередями."""
+    if user_id == admin.id:
+        raise conflict("Нельзя удалить собственную учётную запись")
+
+    # Блокируем обе учётные записи в одном порядке и заново проверяем роль администратора.
+    locked_users = await db.scalars(
+        select(User)
+        .where(User.id.in_([admin.id, user_id]))
+        .order_by(User.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    users = {user.id: user for user in locked_users}
+    actor = users.get(admin.id)
+    if actor is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Сессия истекла, войдите снова")
+    if actor.role != UserRole.admin:
+        raise forbidden()
+    user = users.get(user_id)
+    if user is None:
+        raise not_found("Пользователь не найден")
+
+    entry_queues = select(QueueEntry.queue_id).where(QueueEntry.student_id == user_id)
+    queues = list(
+        await db.scalars(
+            select(Queue)
+            .where((Queue.teacher_id == user_id) | Queue.id.in_(entry_queues))
+            .order_by(Queue.id)
+            .with_for_update(key_share=True)
+        )
+    )
+    deleted_queue_ids = {queue.id for queue in queues if queue.teacher_id == user_id}
+    for queue in queues:
+        if queue.id in deleted_queue_ids:
+            continue
+        waiting_id = await db.scalar(
+            select(QueueEntry.id).where(
+                QueueEntry.queue_id == queue.id,
+                QueueEntry.student_id == user_id,
+                QueueEntry.status == EntryStatus.waiting,
+            )
+        )
+        if waiting_id is not None:
+            await qs.shift_pins_before_removal(db, queue, waiting_id)
+
+    await db.delete(user)
+    await db.commit()
+
+    await hub.disconnect_deleted(user_id, deleted_queue_ids)
+    for queue in queues:
+        if queue.id not in deleted_queue_ids:
+            await qs.publish(db, queue.id)
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
