@@ -172,7 +172,22 @@ cd ../frontend && npm run gen:api
 - Закреплённый преподавателем студент продвигается вместе с очередью: когда кто-то выше
   уходит, его место уменьшается на 1.
 
-## Выкладка на Render (бесплатно)
+## Выкладка
+
+### Выкладка на Railway
+
+Railway собирает веб-сервис из корневого [Dockerfile](Dockerfile). В переменных веб-сервиса
+задайте `DATABASE_URL` и `SECRET_KEY`. Для сервиса БД `Postgres` в том же проекте можно
+использовать `${{Postgres.DATABASE_URL}}`. Конфигурация [railway.json](railway.json) включает
+проверку `/ready` при выкладке.
+[Проверки готовности Railway](https://docs.railway.com/deployments/healthchecks)
+
+После выкладки укажите публичный HTTPS-адрес веб-сервиса Railway в `LABFLOW_URL` и обновите
+адреса в Better Stack, если подключали его. История регулярных проверок доступна в GitHub
+Actions и Better Stack. Для ежедневных снимков на Railway откройте **Postgres → Backups → Daily**.
+[Снимки Railway](https://docs.railway.com/volumes/backups)
+
+### Выкладка на Render (бесплатно)
 
 Всё работает как **один веб-сервис**: сервер FastAPI отдаёт и собранный сайт, и API, и WebSocket
 с одного адреса. Описание — в [render.yaml](render.yaml), сборка — в [Dockerfile](Dockerfile).
@@ -216,11 +231,17 @@ GitHub хранит файлы `.dump.gpg` как артефакты **30 дне
 
    | Секрет | Значение |
    | --- | --- |
-   | `LABFLOW_BACKUP_DATABASE_URL` | **External Database URL** текущей БД из меню **Connect** в Render. Подключение с runner должно быть разрешено в **Networking** базы. |
+   | `LABFLOW_BACKUP_DATABASE_URL` | Внешний URL PostgreSQL. В Railway используйте `DATABASE_PUBLIC_URL` из переменных сервиса базы, в Render — **External Database URL** из меню **Connect**. |
+   | `LABFLOW_BACKUP_CA_CERT` | Корневой сертификат БД в формате PEM для частного CA. Если секрет пуст, используются системные корневые сертификаты. |
    | `LABFLOW_BACKUP_PUBLIC_KEY` | Содержимое `labflow-backup-public.asc` целиком. Закрытый ключ и его пароль храните отдельно от GitHub. |
    | `LABFLOW_BACKUP_HEARTBEAT_URL` | Необязательный секретный URL Better Stack Heartbeat для уведомлений о неудачных и пропущенных бэкапах. |
 
-3. После попадания workflow в основную ветку откройте **Actions → PostgreSQL backup**,
+3. Для PostgreSQL на Railway включите **Public Access** в **Settings → Networking** сервиса базы.
+   В терминале этого сервиса через `railway ssh` выполните `cat /var/lib/postgresql/data/certs/root.crt`
+   и скопируйте содержимое в `LABFLOW_BACKUP_CA_CERT`. Workflow проверяет цепочку сертификата
+   и имя хоста публичного прокси. [Внешнее подключение Railway](https://docs.railway.com/databases/postgresql#connecting-externally) ·
+   [Проверка сертификата](https://github.com/railwayapp-templates/postgres-ssl#verifying-the-server)
+4. После попадания workflow в основную ветку откройте **Actions → PostgreSQL backup**,
    запустите его вручную и проверьте, что в **Artifacts** появился `labflow-pg<версия>-…`.
    Скачайте и разверните первый архив в пустую тестовую БД по инструкции ниже.
 
@@ -228,7 +249,8 @@ GitHub хранит файлы `.dump.gpg` как артефакты **30 дне
 
 Распакуйте ZIP из **Artifacts**. Используйте `pg_restore` той же основной версии, которая
 указана в имени файла. На машине с закрытым ключом расшифруйте архив и восстановите его в
-отдельную пустую БД. Подставьте имя скачанного файла и URL целевой БД.
+отдельную пустую БД. Подставьте имя скачанного файла и URL целевой БД. Если у неё частный CA,
+задайте `PGSSLROOTCERT` с путём к её `root.crt` и укажите `sslmode=verify-full` в URL.
 
 ```bash
 (
@@ -244,10 +266,10 @@ GitHub хранит файлы `.dump.gpg` как артефакты **30 дне
 )
 ```
 
-Проверьте данные в восстановленной базе. Если она заменяет основную, переключите на неё
-`DATABASE_URL` веб-сервиса и привязку БД в Blueprint, затем обновите `LABFLOW_BACKUP_DATABASE_URL`
-и проверьте `/ready`. Перед окончанием срока действия бесплатной БД скачайте последнюю
-подходящую зашифрованную копию для хранения вне GitHub.
+Проверьте данные в восстановленной базе. Если она заменяет основную, обновите `DATABASE_URL`
+веб-сервиса, `LABFLOW_BACKUP_DATABASE_URL` и `LABFLOW_BACKUP_CA_CERT`, затем проверьте `/ready`.
+Перед окончанием срока действия бесплатной БД скачайте последнюю подходящую зашифрованную
+копию для хранения вне GitHub.
 
 ### Мониторинг после выкладки
 

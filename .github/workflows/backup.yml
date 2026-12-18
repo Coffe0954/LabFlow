@@ -22,6 +22,7 @@ jobs:
         shell: bash
         env:
           BACKUP_DATABASE_URL: ${{ secrets.LABFLOW_BACKUP_DATABASE_URL }}
+          BACKUP_CA_CERT: ${{ secrets.LABFLOW_BACKUP_CA_CERT }}
           BACKUP_PUBLIC_KEY: ${{ secrets.LABFLOW_BACKUP_PUBLIC_KEY }}
           PGCONNECT_TIMEOUT: "15"
         run: |
@@ -41,17 +42,26 @@ jobs:
           mkdir "$work/gnupg"
           printf '%s\n' "$BACKUP_PUBLIC_KEY" > "$work/public.asc"
 
+          ca_bundle=/etc/ssl/certs/ca-certificates.crt
+          if [[ -n "$BACKUP_CA_CERT" ]]; then
+            ca_bundle="$work/postgres-ca.crt"
+            printf '%s\n' "$BACKUP_CA_CERT" > "$ca_bundle"
+            if ! openssl x509 -in "$ca_bundle" -noout 2>/dev/null; then
+              echo '::error::LABFLOW_BACKUP_CA_CERT должен содержать сертификат CA в формате PEM.' >&2
+              exit 1
+            fi
+          fi
+
           separator='?'
           if [[ "$BACKUP_DATABASE_URL" == *\?* ]]; then separator='&'; fi
-          ca_bundle=/etc/ssl/certs/ca-certificates.crt
-          export BACKUP_DATABASE_URL="${BACKUP_DATABASE_URL}${separator}sslmode=verify-full&sslrootcert=$ca_bundle"
+          container_ca_bundle=/run/labflow-postgres-ca.crt
+          export BACKUP_DATABASE_URL="${BACKUP_DATABASE_URL}${separator}sslmode=verify-full&sslrootcert=$container_ca_bundle"
 
           pg_client() {
             local image="postgres:$1"
             shift
-            # Используем доверенные корневые сертификаты с GitHub-раннера.
             docker run --rm --env BACKUP_DATABASE_URL --env PGCONNECT_TIMEOUT \
-              --mount "type=bind,source=$ca_bundle,target=$ca_bundle,readonly" "$image" \
+              --mount "type=bind,source=$ca_bundle,target=$container_ca_bundle,readonly" "$image" \
               sh -c 'exec "$@" --dbname="$BACKUP_DATABASE_URL"' sh "$@"
           }
 
