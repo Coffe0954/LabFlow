@@ -1,7 +1,10 @@
+from datetime import datetime, timedelta
+
 import pytest
 
 from app.core.config import settings
-from app.demo_data import PRACTICE_DISCIPLINE, PROJECTOR_DISCIPLINE
+from app.demo_data import DEFENSE_SESSION, MOSCOW, PRACTICE_DISCIPLINE, PROJECTOR_DISCIPLINE
+from app.models import DemoSeed
 from app.seed import seed
 from tests.conftest import Api
 
@@ -58,3 +61,41 @@ async def test_demo_seed_playthrough_and_repeat(api: Api, monkeypatch: pytest.Mo
     practice_after = await api.ok("GET", practice_path, teacher)
     assert [row["id"] for row in practice_after["in_progress"]] == [entry["id"]]
     assert len(practice_after["waiting"]) == 3
+
+
+async def test_defense_session_updates_existing_demo_once(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for role in ("TEACHER", "STUDENT"):
+        monkeypatch.setenv(f"SEED_{role}_PASSWORD", "local-test-password")
+    await seed(api.factory)
+    auth = await api.ok(
+        "POST", "/auth/login", {}, json={"email": "teacher", "password": "local-test-password"}
+    )
+    teacher = {"Authorization": f"Bearer {auth['access_token']}"}
+    old = await api.ok("GET", "/queues?mine=true", teacher)
+    old_ids = {row["id"] for row in old}
+    old_archive = await api.ok("GET", "/queues?mine=true&status=closed", teacher)
+    async with api.factory() as db:
+        marker = await db.get(DemoSeed, DEFENSE_SESSION)
+        assert marker is not None
+        await db.delete(marker)
+        await db.commit()
+
+    before = datetime.now(MOSCOW)
+    await seed(api.factory)
+    after = datetime.now(MOSCOW)
+    await seed(api.factory)
+    queues = await api.ok("GET", "/queues?mine=true", teacher)
+    fresh = [row for row in queues if row["id"] not in old_ids]
+    assert len(queues) == 4 and len(fresh) == 2
+    assert [row for row in queues if row["id"] in old_ids] == old
+    assert await api.ok("GET", "/queues?mine=true&status=closed", teacher) == old_archive
+    for row in fresh:
+        ends = datetime.fromisoformat(f"{row['date']}T{row['ends_at']}").replace(tzinfo=MOSCOW)
+        assert before + timedelta(hours=2) <= ends <= after + timedelta(hours=2)
+    projector = next(row for row in fresh if row["discipline_title"] == PROJECTOR_DISCIPLINE)
+    state = await api.ok("GET", f"/queues/{projector['id']}", teacher)
+    assert len(state["in_progress"]) == 6 and len(state["waiting"]) == 24
+    practice = next(row for row in fresh if row["discipline_title"] == PRACTICE_DISCIPLINE)
+    assert practice["waiting_count"] == 3

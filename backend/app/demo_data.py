@@ -1,8 +1,10 @@
 """Демо-очереди для показа преподавательского и студенческого сценариев."""
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models import (
     Answer,
@@ -22,6 +24,8 @@ from app.models import (
 from app.services.grading import grade
 
 DEMO_SCENARIOS = "projector-and-lab-tests-v1"
+DEFENSE_SESSION = "defense-session-2026-12-19"
+MOSCOW = timezone(timedelta(hours=3))
 PROJECTOR_DISCIPLINE = "Демо · Объектно-ориентированное программирование"
 PRACTICE_DISCIPLINE = "Демо · Базы данных"
 
@@ -123,6 +127,93 @@ def _sql_test(lab: Lab) -> LabTest:
     )
 
 
+def _defense_queue(discipline: Discipline, teacher: User, now: datetime) -> Queue:
+    start = now.astimezone(MOSCOW)
+    end = start + timedelta(hours=2)
+    return Queue(
+        discipline=discipline,
+        teacher=teacher,
+        # У очереди одна дата. При переходе через полночь она относится ко дню окончания.
+        date=end.date(),
+        starts_at=start.time() if start.date() == end.date() else time.min,
+        ends_at=end.time(),
+    )
+
+
+async def _add_open_demo_queues(
+    db: AsyncSession,
+    teacher: User,
+    oop: Discipline,
+    databases: Discipline,
+    classmates: list[User],
+    now: datetime,
+) -> None:
+    projector = _defense_queue(oop, teacher, now)
+    practice = _defense_queue(databases, teacher, now)
+    db.add_all([projector, practice])
+    await db.flush()
+    oop_labs = oop.labs
+    for index, student in enumerate(classmates):
+        started = index < 6
+        labs = [oop_labs[index % len(oop_labs)]]
+        if index % 4 == 0:
+            labs.append(oop_labs[(index + 1) % len(oop_labs)])
+        db.add(
+            QueueEntry(
+                queue_id=projector.id,
+                student=student,
+                labs=labs,
+                status=EntryStatus.called if started else EntryStatus.waiting,
+                created_at=now - timedelta(minutes=45 - index),
+                called_at=now - timedelta(minutes=6 - index) if started else None,
+            )
+        )
+    for index, student in enumerate(classmates[:3], start=1):
+        db.add(
+            QueueEntry(
+                queue_id=practice.id,
+                student=student,
+                labs=[databases.labs[0]],
+                created_at=now - timedelta(minutes=6 - index),
+            )
+        )
+
+
+async def refresh_defense_session(db: AsyncSession, teacher: User, now: datetime) -> bool:
+    """Создаёт свежие очереди на существующем стенде только при первой выкладке."""
+    if await db.get(DemoSeed, DEFENSE_SESSION) is not None:
+        return False
+    disciplines = list(
+        await db.scalars(
+            select(Discipline)
+            .where(Discipline.title.in_((PROJECTOR_DISCIPLINE, PRACTICE_DISCIPLINE)))
+            .options(selectinload(Discipline.labs))
+        )
+    )
+    oop = [item for item in disciplines if item.title == PROJECTOR_DISCIPLINE]
+    databases = [item for item in disciplines if item.title == PRACTICE_DISCIPLINE]
+    logins = [f"demo-fixture-{i:02}" for i in range(1, len(STUDENT_NAMES) + 1)]
+    classmates = list(
+        await db.scalars(
+            select(User)
+            .where(User.email.in_(logins), User.role == UserRole.student, User.password_hash == "!")
+            .order_by(User.email)
+        )
+    )
+    if (
+        len(oop) != 1
+        or len(databases) != 1
+        or len(oop[0].labs) < 2
+        or not databases[0].labs
+        or len(classmates) != len(STUDENT_NAMES)
+    ):
+        print("Очереди защиты не обновлены: исходный демо-набор неполный или неоднозначный.")
+        return False
+    await _add_open_demo_queues(db, teacher, oop[0], databases[0], classmates, now)
+    db.add(DemoSeed(name=DEFENSE_SESSION))
+    return True
+
+
 async def populate_demo_scenarios(
     db: AsyncSession, teacher: User, demo_student: User, now: datetime
 ) -> bool:
@@ -138,16 +229,6 @@ async def populate_demo_scenarios(
     sql_lab = Lab(number=1, title="Выборка данных и JOIN", expected_minutes=12)
     oop = Discipline(title=PROJECTOR_DISCIPLINE, labs=oop_labs)
     databases = Discipline(title=PRACTICE_DISCIPLINE, labs=[sql_lab])
-    projector = Queue(
-        discipline=oop, teacher=teacher, date=now.date(), starts_at=time(9), ends_at=time(18)
-    )
-    practice = Queue(
-        discipline=databases,
-        teacher=teacher,
-        date=now.date(),
-        starts_at=time(10, 45),
-        ends_at=time(18),
-    )
     past_day = now - timedelta(days=7)
     archive = Queue(
         discipline=oop,
@@ -170,34 +251,8 @@ async def populate_demo_scenarios(
         for index, name in enumerate(STUDENT_NAMES, start=1)
     ]
     oop_test = _oop_test(oop_labs[1])
-    db.add_all([projector, practice, archive, oop_test, _sql_test(sql_lab), *classmates])
-    await db.flush()
-
-    for index, student in enumerate(classmates):
-        started = index < 6
-        labs = [oop_labs[index % len(oop_labs)]]
-        if index % 4 == 0:
-            labs.append(oop_labs[(index + 1) % len(oop_labs)])
-        db.add(
-            QueueEntry(
-                queue_id=projector.id,
-                student=student,
-                labs=labs,
-                status=EntryStatus.called if started else EntryStatus.waiting,
-                created_at=now - timedelta(minutes=45 - index),
-                called_at=now - timedelta(minutes=6 - index) if started else None,
-            )
-        )
-
-    for index, student in enumerate(classmates[:3], start=1):
-        db.add(
-            QueueEntry(
-                queue_id=practice.id,
-                student=student,
-                labs=[sql_lab],
-                created_at=now - timedelta(minutes=6 - index),
-            )
-        )
+    db.add_all([archive, oop_test, _sql_test(sql_lab), *classmates])
+    await _add_open_demo_queues(db, teacher, oop, databases, classmates, now)
 
     past_start = datetime.combine(past_day.date(), archive.starts_at, tzinfo=now.tzinfo)
     for index, student in enumerate([demo_student, *classmates[:8]]):
@@ -243,4 +298,5 @@ async def populate_demo_scenarios(
             )
 
     db.add(DemoSeed(name=DEMO_SCENARIOS))
+    db.add(DemoSeed(name=DEFENSE_SESSION))
     return True
