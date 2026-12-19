@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api } from '../../api/client'
 import type { Ad, Role, User } from '../../api/types'
+import { useToast } from '../../components/Toast'
 import { Empty, ErrorBox, PageHeader, Spinner } from '../../components/ui'
+import { useAuth } from '../../hooks/useAuth'
 
 const ROLE_LABELS: Record<Role, string> = {
   student: 'Студент',
@@ -12,12 +14,22 @@ const ROLE_LABELS: Record<Role, string> = {
 
 export function UsersPage() {
   const qc = useQueryClient()
+  const { user } = useAuth()
+  const toast = useToast()
   const [filter, setFilter] = useState('')
   const users = useQuery({ queryKey: ['users'], queryFn: () => api<User[]>('/users') })
   const setRole = useMutation({
     mutationFn: ({ id, role }: { id: number; role: Role }) =>
       api<User>(`/users/${id}`, 'PATCH', { role }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }),
+  })
+  const remove = useMutation({
+    mutationFn: (id: number) => api<void>(`/users/${id}`, 'DELETE'),
+    onSuccess: async (_, id) => {
+      qc.setQueryData<User[]>(['users'], (list) => list?.filter((item) => item.id !== id))
+      toast('Пользователь удалён')
+      await qc.invalidateQueries({ queryKey: ['users'] })
+    },
   })
   const f = filter.trim().toLowerCase()
   const list = users.data?.filter(
@@ -35,7 +47,7 @@ export function UsersPage() {
         value={filter}
         onChange={(e) => setFilter(e.target.value)}
       />
-      <ErrorBox error={users.error ?? setRole.error} />
+      <ErrorBox error={users.error ?? setRole.error ?? remove.error} />
       {users.isPending && <Spinner />}
       <ul className="list card">
         {list?.map((u) => (
@@ -48,17 +60,39 @@ export function UsersPage() {
                 {u.group && ` · ${u.group}`}
               </small>
             </span>
-            <select
-              value={u.role}
-              aria-label="Роль"
-              onChange={(e) => setRole.mutate({ id: u.id, role: e.target.value as Role })}
-            >
-              {Object.entries(ROLE_LABELS).map(([r, label]) => (
-                <option key={r} value={r}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <div className="inline">
+              <select
+                value={u.role}
+                aria-label="Роль"
+                disabled={remove.isPending}
+                onChange={(e) => setRole.mutate({ id: u.id, role: e.target.value as Role })}
+              >
+                {Object.entries(ROLE_LABELS).map(([r, label]) => (
+                  <option key={r} value={r}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              {u.id !== user?.id && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  aria-label={`Удалить пользователя ${u.full_name}`}
+                  disabled={remove.isPending || setRole.isPending}
+                  onClick={() => {
+                    if (
+                      confirm(
+                        `Удалить пользователя «${u.full_name}» (${u.email})? Его записи, результаты и созданные очереди будут удалены без возможности восстановления.`,
+                      )
+                    ) {
+                      remove.mutate(u.id)
+                    }
+                  }}
+                >
+                  {remove.isPending && remove.variables === u.id ? 'Удаляем…' : 'Удалить'}
+                </button>
+              )}
+            </div>
           </li>
         ))}
       </ul>
